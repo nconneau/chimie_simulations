@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Titrage pH-métrique</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 1200px; margin: auto; padding: 10px; background: #fff; color: #222; }
+  svg { width: 100%; height: auto; border: 1px solid #ccc; }
+  #zone { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; }
+  #g { flex: 800 1 520px; min-width: 0; touch-action: none; }
+  #h { flex: 320 1 260px; min-width: 0; max-width: 460px; }
+  button, select { padding: 6px 12px; margin: 3px; }
+  input[type=text] { width: 80px; padding: 4px; }
+  .h { cursor: grab; }
+  #msg1, #msg2, #msg3, #sol { font-weight: bold; min-height: 1.4em; white-space: pre-line; }
+</style>
+</head>
+<body>
+<h2>Titrage pH-métrique</h2>
+<p id="enonce"></p>
+<ol>
+  <li>Versez la soude, en resserrant les mesures autour du saut de pH.</li>
+  <li>Placez les tangentes 1 et 2, parallèles, puis la droite 3 à égale distance.</li>
+  <li>Déterminez V<sub>E</sub>, pH<sub>E</sub> et c<sub>a</sub>, puis choisissez un indicateur coloré.</li>
+</ol>
+<p>Le <b>rond</b> déplace la droite, le <b>carré</b> la fait pivoter.</p>
+<button id="b1">Verser 1 mL</button>
+<button id="b02">Verser 0,2 mL</button>
+<button id="bPerp">Perpendiculaire</button>
+<button id="bCheck">Vérifier ma construction</button>
+<button id="bNew">Nouveau titrage</button>
+<label><input type="checkbox" id="showH"> Afficher les quantités dans le bécher</label>
+<div id="vol"></div>
+<div id="zone">
+  <svg id="g" viewBox="0 0 800 470"></svg>
+  <svg id="h" viewBox="0 0 320 470" style="display:none"></svg>
+</div>
+<div id="msg1"></div>
+<p>
+  V<sub>E</sub> = <input type="text" id="ve"> mL &nbsp;
+  pH<sub>E</sub> = <input type="text" id="phe"> &nbsp;
+  c<sub>a</sub> = <input type="text" id="ca"> mol/L
+  <button id="bAns">Valider</button>
+</p>
+<div id="msg2"></div>
+<div id="indZone" hidden>
+  <p>Indicateur coloré adapté à ce titrage :
+    <select id="ind"></select>
+    <button id="bInd">Valider</button>
+  </p>
+  <div id="msg3"></div>
+  <button id="bSol">Afficher les réponses</button>
+  <div id="sol"></div>
+</div>
+
+<script>
+const NS = "http://www.w3.org/2000/svg";
+const $ = id => document.getElementById(id);
+const svg = $("g"), histo = $("h");
+const acids = [
+  { nom: "chlorhydrique", pKa: -6.3, A: "Cl⁻",     AH: "HCl" },
+  { nom: "nitrique",      pKa: -1.8, A: "NO₃⁻",    AH: "HNO₃" },
+  { nom: "éthanoïque",    pKa: 4.75, A: "CH₃COO⁻",  AH: "CH₃COOH" },
+  { nom: "benzoïque",     pKa: 4.20, A: "C₆H₅COO⁻", AH: "C₆H₅COOH" },
+  { nom: "méthanoïque",   pKa: 3.75, A: "HCOO⁻",   AH: "HCOOH" },
+  { nom: "hypochloreux",  pKa: 7.30, A: "ClO⁻",    AH: "HClO" },
+  { nom: "fluorhydrique", pKa: 3.20, A: "F⁻",      AH: "HF" }
+];
+const indicators = [
+  ["Hélianthine", 3.1, 4.4],
+  ["Vert de bromocrésol", 3.8, 5.4],
+  ["Bleu de bromothymol", 6.0, 7.6],
+  ["Rouge de phénol", 6.8, 8.4],
+  ["Rouge de crésol", 7.2, 8.8],
+  ["Phénolphtaléine", 8.2, 10.0],
+  ["Jaune d'alizarine", 10.1, 12.0]
+];
+const colors = ["#1565c0", "#2e7d32", "#c62828"];
+const VMAX = 25;
+let d, V, data, curve, lines, perp = false, drag = null;
+
+const X = v => 35 + 30 * v, Y = p => 440 - 30 * p;   // même échelle en pixels
+const fr = (x, n) => x.toFixed(n).replace(".", ",");
+
+function el(parent, tag, attrs, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  parent.appendChild(e);
+  return e;
+}
+
+// pH et quantités (mmol) après ajout de v mL de soude
+function state(v) {
+  const Vt = d.Va + v;
+  const C = d.ca * d.Va / Vt, Na = d.cb * v / Vt, Ka = 10 ** -d.acid.pKa;
+  let lo = -1, hi = 15;
+  for (let i = 0; i < 60; i++) {
+    const p = (lo + hi) / 2, h = 10 ** -p;
+    if (h + Na - 1e-14 / h - C * Ka / (Ka + h) > 0) lo = p; else hi = p;
+  }
+  const h = 10 ** -lo, A = C * Ka / (Ka + h);
+  return { pH: lo, n: [h * Vt, 1e-14 / h * Vt, Na * Vt, A * Vt, (C - A) * Vt] };
+}
+
+function newProblem() {
+  d = {
+    acid: acids[Math.floor(Math.random() * acids.length)],
+    cb: (1 + Math.floor(Math.random() * 10)) / 10,
+    Va: [10, 20, 50][Math.floor(Math.random() * 3)],
+    VE: (50 + Math.floor(Math.random() * 121)) / 10
+  };
+  d.ca = d.cb * d.VE / d.Va;
+  d.pHE = state(d.VE).pH;
+  // courbe complète, dense en volume et en pH
+  curve = [];
+  for (let p = -0.5; p <= 13.6; p += 0.005) {
+    const H = 10 ** -p, OH = 10 ** (p - 14);
+    const alpha = 1 / (1 + 10 ** (d.acid.pKa - p));
+    const v = d.Va * (d.ca * alpha + OH - H) / (d.cb - OH + H);
+    if (v >= 0 && v <= VMAX) curve.push([v, p]);
+  }
+  V = 0;
+  data = [[0, state(0).pH]];
+  lines = [
+    { x: X(4),  y: Y(11), a: -0.3 },
+    { x: X(20), y: Y(4),  a: -0.3 },
+    { x: X(12), y: Y(1.5), a: 0 }
+  ];
+  $("enonce").textContent =
+    `On titre ${d.Va} mL d'acide ${d.acid.nom} par de la soude à ${fr(d.cb, 1)} mol/L.`;
+  ["ve", "phe", "ca"].forEach(i => $(i).value = "");
+  $("ind").value = "";
+  ["msg1", "msg2", "msg3", "sol"].forEach(i => $(i).textContent = "");
+  $("indZone").hidden = true;
+  perp = false;
+  draw();
+}
+
+function pour(step) {
+  const next = Math.round((V + step) * 10) / 10;
+  if (next > VMAX) return;
+  V = next;
+  data.push([V, state(V).pH]);
+  draw();
+}
+
+const visible = () => curve.filter(q => q[0] <= V).map(q => [X(q[0]), Y(q[1])]);
+
+function draw() {
+  svg.innerHTML = "";
+  for (let v = 0; v <= VMAX; v += 0.5) {
+    el(svg, "line", { x1: X(v), x2: X(v), y1: Y(0), y2: Y(14), stroke: v % 5 ? "#eee" : "#bbb" });
+    if (v % 5 === 0) el(svg, "text", { x: X(v), y: 458, "text-anchor": "middle", "font-size": 12 }, v);
+  }
+  for (let p = 0; p <= 14; p += 0.5) {
+    el(svg, "line", { x1: X(0), x2: X(VMAX), y1: Y(p), y2: Y(p), stroke: p % 2 ? "#eee" : "#bbb" });
+    if (p % 2 === 0) el(svg, "text", { x: 28, y: Y(p) + 4, "text-anchor": "end", "font-size": 12 }, p);
+  }
+  el(svg, "text", { x: 795, y: 444, "text-anchor": "end", "font-size": 12 }, "V (mL)");
+  el(svg, "text", { x: 40, y: 14, "font-size": 12 }, "pH");
+  el(svg, "polyline", { points: visible().map(q => q.join(",")).join(" "),
+    fill: "none", stroke: "#000", "stroke-width": 1.5 });
+  data.forEach(([v, p]) => el(svg, "path", {
+    d: `M${X(v) - 3},${Y(p) - 3}l6,6m0,-6l-6,6`, stroke: "#000", "stroke-width": 1.5 }));
+
+  lines.forEach((l, i) => {
+    const c = Math.cos(l.a), s = Math.sin(l.a);
+    el(svg, "line", { x1: l.x - 900 * c, y1: l.y - 900 * s, x2: l.x + 900 * c, y2: l.y + 900 * s,
+      stroke: colors[i], "stroke-width": 1.5 });
+    const move = el(svg, "circle", { cx: l.x, cy: l.y, r: 9, fill: colors[i], class: "h" });
+    const turn = el(svg, "rect", { x: l.x + 90 * c - 8, y: l.y + 90 * s - 8, width: 16, height: 16,
+      fill: colors[i], class: "h" });
+    move.onpointerdown = e => start(e, i, "move");
+    turn.onpointerdown = e => start(e, i, "turn");
+    el(svg, "text", { x: l.x - 4, y: l.y - 13, fill: colors[i], "font-size": 14 }, i + 1);
+  });
+
+  if (perp) drawPerp();
+  $("vol").textContent =
+    `Volume versé : ${fr(V, 1)} mL — pH = ${fr(data[data.length - 1][1], 2)}`;
+  drawHisto();
+}
+
+function drawPerp() {
+  const [a, b] = lines;
+  const nx = -Math.sin(a.a), ny = Math.cos(a.a);
+  // décalée d'environ 6 mL par rapport à E
+  const shift = (d.VE > 11 ? -180 : 180) * Math.sign(Math.cos(a.a) || 1);
+  const x0 = X(d.VE) + shift * Math.cos(a.a), y0 = Y(d.pHE) + shift * Math.sin(a.a);
+  const t1 = (a.x - x0) * nx + (a.y - y0) * ny;
+  const px = x0 + t1 * nx, py = y0 + t1 * ny;
+  const mx = -Math.sin(b.a), my = Math.cos(b.a), den = nx * mx + ny * my;
+  if (Math.abs(den) < 0.1) return;
+  const t = ((b.x - px) * mx + (b.y - py) * my) / den;
+  const qx = px + t * nx, qy = py + t * ny;
+  el(svg, "line", { x1: px, y1: py, x2: qx, y2: qy, stroke: "#8e24aa",
+    "stroke-width": 2, "stroke-dasharray": "6 4" });
+  el(svg, "circle", { cx: (px + qx) / 2, cy: (py + qy) / 2, r: 4, fill: "#8e24aa" });
+}
+
+function drawHisto() {
+  histo.innerHTML = "";
+  const names = ["H₃O⁺", "HO⁻", "Na⁺", d.acid.A, d.acid.AH];
+  const fills = ["#e53935", "#1e88e5", "#8e24aa", "#43a047", "#fb8c00"];
+  const max = d.cb * VMAX;
+  const text = (x, y, size, content) =>
+    el(histo, "text", { x, y, "text-anchor": "middle", "font-size": size }, content);
+  text(160, 20, 14, "Quantités de matière (mmol)");
+  state(V).n.forEach((n, i) => {
+    const x = 12 + 61 * i, h = 370 * Math.min(n / max, 1);
+    el(histo, "rect", { x, y: 430 - h, width: 48, height: h, fill: fills[i] });
+    text(x + 24, 423 - h, 12, fr(n, 2));
+    text(x + 24, 450, 11, names[i]);
+  });
+  el(histo, "line", { x1: 6, x2: 314, y1: 430, y2: 430, stroke: "#222" });
+}
+
+function start(e, i, mode) { e.preventDefault(); drag = { i, mode }; }
+window.addEventListener("pointermove", e => {
+  if (!drag) return;
+  const m = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+  const l = lines[drag.i];
+  if (drag.mode === "move") {
+    l.x = Math.max(35, Math.min(785, m.x));
+    l.y = Math.max(20, Math.min(440, m.y));
+  } else l.a = Math.atan2(m.y - l.y, m.x - l.x);
+  draw();
+});
+window.addEventListener("pointerup", () => drag = null);
+window.addEventListener("pointercancel", () => drag = null);
+
+const gap = (a, b) => Math.abs(Math.atan(Math.tan(a - b)));
+const dist = (q, l) => -(q[0] - l.x) * Math.sin(l.a) + (q[1] - l.y) * Math.cos(l.a);
+
+function isTangent(l, side, pts) {
+  const slope = gap(l.a, 0) * 180 / Math.PI;
+  if (slope < 3 || slope > 70) return false;
+  return pts.some((q, k) => {
+    if (k < 8 || k > pts.length - 9) return false;
+    const dv = (q[0] - X(d.VE)) / 30;
+    if (dv * side < 0.1 || Math.abs(dv) > 6) return false;
+    const r = pts[k - 8], s = pts[k + 8];
+    const dir = Math.atan2(s[1] - r[1], s[0] - r[0]);
+    return Math.abs(dist(q, l)) < 5 && gap(dir, l.a) < 0.17;
+  });
+}
+
+function check() {
+  const msg = $("msg1");
+  msg.style.color = "#c62828";
+  if (V < d.VE + 3) {
+    msg.textContent = "La courbe est incomplète : poursuivez le titrage après le saut de pH.";
+    return;
+  }
+  const pts = visible(), [a, b, c] = lines, errors = [];
+  const ab = isTangent(a, -1, pts) && isTangent(b, 1, pts);
+  const ba = isTangent(b, -1, pts) && isTangent(a, 1, pts);
+  if (!ab && !ba) errors.push("Il faut une tangente avant le saut et une après.");
+  if (gap(a.a, b.a) > 0.05) errors.push("Les droites 1 et 2 ne sont pas parallèles.");
+  const d1 = dist([c.x, c.y], a), d2 = dist([c.x, c.y], b) * Math.sign(Math.cos(a.a - b.a));
+  if (gap(c.a, a.a) > 0.07) errors.push("La droite 3 n'est pas parallèle aux tangentes.");
+  if (d1 * d2 > 0 || Math.abs(Math.abs(d1) - Math.abs(d2)) > 9)
+    errors.push("La droite 3 n'est pas à égale distance des deux tangentes.");
+  if (!errors.length) msg.style.color = "#2e7d32";
+  msg.textContent = errors.length ? errors.join("\n")
+    : "Construction correcte : E est l'intersection de la droite 3 avec la courbe.";
+}
+
+const read = id => parseFloat($(id).value.replace(",", "."));
+
+function answer() {
+  const vals = ["ve", "phe", "ca"].map(read);
+  if (vals.some(isNaN)) {
+    $("msg2").textContent = "Complétez les trois réponses.";
+    return;
+  }
+  const ok = [
+    Math.abs(vals[0] - d.VE) <= 0.4,
+    Math.abs(vals[1] - d.pHE) <= 0.7,
+    Math.abs(vals[2] - d.ca) <= d.cb * 0.4 / d.Va + 0.02 * d.ca
+  ];
+  $("msg2").textContent = ["VE", "pHE", "ca"]
+    .map((n, i) => `${n} : ${ok[i] ? "correct" : "à revoir"}`).join("\n");
+  $("indZone").hidden = false;
+}
+
+const suits = ([, low, high]) => d.pHE >= low - 0.1 && d.pHE <= high + 0.1;
+
+$("ind").add(new Option("Choisir…", ""));
+indicators.forEach(([n, low, high], i) =>
+  $("ind").add(new Option(`${n} (zone de virage ${fr(low, 1)} – ${fr(high, 1)})`, i)));
+
+$("bInd").onclick = () => {
+  if ($("ind").value === "") return;
+  const ok = suits(indicators[$("ind").value]);
+  $("msg3").style.color = ok ? "#2e7d32" : "#c62828";
+  $("msg3").textContent = ok
+    ? "Bon choix : la zone de virage contient le pH à l'équivalence."
+    : "À revoir : comparez la zone de virage au pH à l'équivalence.";
+};
+$("bSol").onclick = () => {
+  const names = indicators.filter(suits).map(i => i[0]).join(", ");
+  $("sol").textContent =
+    `VE = ${fr(d.VE, 1)} mL ; pHE ≈ ${fr(d.pHE, 1)} ; ` +
+    `ca = ${d.ca.toPrecision(3).replace(".", ",")} mol/L\nIndicateur(s) : ${names}`;
+};
+$("b1").onclick = () => pour(1);
+$("b02").onclick = () => pour(0.2);
+$("bPerp").onclick = () => { perp = !perp; draw(); };
+$("bCheck").onclick = check;
+$("bAns").onclick = answer;
+$("bNew").onclick = newProblem;
+$("showH").onchange = e => histo.style.display = e.target.checked ? "block" : "none";
+newProblem();
+</script>
+</body>
+</html>
