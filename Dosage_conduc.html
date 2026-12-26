@@ -49,6 +49,7 @@ const acids = [
 ];
 const colors = ["#1565c0", "#c62828"];
 const Va = 20, Veau = 200, VMAX = 22;
+const DISPERSION = 0.02;   // augmenter pour des points plus dispersés
 let d, data, ymax, lines, drag = null;
 
 const X = v => 50 + 33 * v;
@@ -80,10 +81,10 @@ function newProblem() {
   const cb = [0.05, 0.10, 0.15, 0.20][Math.floor(Math.random() * 4)];
   const VE = (60 + Math.floor(Math.random() * 101)) / 10;
   data = [];
-  for (let V = 0; V <= VMAX; V++) {
-    const noise = 1 + (Math.random() - 0.5) * 0.008;
-    data.push([V, sigma(V, acid, cb, VE) * noise]);
-  }
+  for (let V = 0; V <= VMAX; V++) data.push([V, sigma(V, acid, cb, VE)]);
+  const vals = data.map(q => q[1]);
+  const span = Math.max(...vals) - Math.min(...vals);
+  data.forEach(q => q[1] += (Math.random() + Math.random() - 1) * DISPERSION * span);
   ymax = Math.max(...data.map(q => q[1])) * 1.12;
   d = { cb, VE, ca: cb * VE / Va };
   lines = [
@@ -158,7 +159,7 @@ function matches(line, points) {
   const student = x => y1 + (y2 - y1) / (x2 - x1) * (x - x1);
   const ref = fit(points);
   return [points[0][0], points[points.length - 1][0]]
-    .every(x => Math.abs(student(x) - ref(x)) < 9);
+    .every(x => Math.abs(student(x) - ref(x)) < 12);
 }
 
 function check() {
@@ -175,8 +176,8 @@ function check() {
 
 function answer() {
   const read = id => parseFloat($(id).value.replace(",", "."));
-  const okV = Math.abs(read("ve") - d.VE) <= 0.4;
-  const okC = Math.abs(read("ca") - d.ca) <= d.cb * 0.4 / Va + 0.02 * d.ca;
+  const okV = Math.abs(read("ve") - d.VE) <= 0.5;
+  const okC = Math.abs(read("ca") - d.ca) <= d.cb * 0.5 / Va + 0.02 * d.ca;
   $("msg2").textContent =
     `VE : ${okV ? "correct" : "à revoir"}\nca : ${okC ? "correct" : "à revoir"}`;
   $("bSol").hidden = false;
