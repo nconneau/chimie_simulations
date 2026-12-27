@@ -5,9 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Titrage pH-métrique</title>
 <style>
-  body { font-family: system-ui, sans-serif; max-width: 1200px; margin: auto; padding: 10px; background: #fff; color: #222; }
+  body { font-family: system-ui, sans-serif; max-width: 1300px; margin: auto; padding: 10px; background: #fff; color: #222; }
   svg { width: 100%; height: auto; border: 1px solid #ccc; }
   #zone { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; }
+  #m { flex: 0 1 180px; min-width: 140px; }
   #g { flex: 800 1 520px; min-width: 0; touch-action: none; }
   #h { flex: 320 1 260px; min-width: 0; max-width: 460px; }
   button, select { padding: 6px 12px; margin: 3px; }
@@ -29,10 +30,12 @@
 <button id="b02">Verser 0,2 mL</button>
 <button id="bPerp">Perpendiculaire</button>
 <button id="bCheck">Vérifier ma construction</button>
+<button id="bReplay">Rejouer ce titrage</button>
 <button id="bNew">Nouveau titrage</button>
 <label><input type="checkbox" id="showH"> Afficher les quantités dans le bécher</label>
 <div id="vol"></div>
 <div id="zone">
+  <svg id="m" viewBox="0 0 180 470"></svg>
   <svg id="g" viewBox="0 0 800 470"></svg>
   <svg id="h" viewBox="0 0 320 470" style="display:none"></svg>
 </div>
@@ -57,7 +60,7 @@
 <script>
 const NS = "http://www.w3.org/2000/svg";
 const $ = id => document.getElementById(id);
-const svg = $("g"), histo = $("h");
+const svg = $("g"), histo = $("h"), montage = $("m");
 const acids = [
   { nom: "chlorhydrique", pKa: -6.3, A: "Cl⁻",     AH: "HCl" },
   { nom: "nitrique",      pKa: -1.8, A: "NO₃⁻",    AH: "HNO₃" },
@@ -67,18 +70,19 @@ const acids = [
   { nom: "hypochloreux",  pKa: 7.30, A: "ClO⁻",    AH: "HClO" },
   { nom: "fluorhydrique", pKa: 3.20, A: "F⁻",      AH: "HF" }
 ];
+// nom, début et fin de virage, couleurs acide / sensible / basique
 const indicators = [
-  ["Hélianthine", 3.1, 4.4],
-  ["Vert de bromocrésol", 3.8, 5.4],
-  ["Bleu de bromothymol", 6.0, 7.6],
-  ["Rouge de phénol", 6.8, 8.4],
-  ["Rouge de crésol", 7.2, 8.8],
-  ["Phénolphtaléine", 8.2, 10.0],
-  ["Jaune d'alizarine", 10.1, 12.0]
+  ["Hélianthine", 3.1, 4.4, "#e53935", "#fb8c00", "#fdd835"],
+  ["Vert de bromocrésol", 3.8, 5.4, "#fdd835", "#43a047", "#1e88e5"],
+  ["Bleu de bromothymol", 6.0, 7.6, "#fdd835", "#43a047", "#1e88e5"],
+  ["Rouge de phénol", 6.8, 8.4, "#fdd835", "#fb8c00", "#e53935"],
+  ["Rouge de crésol", 7.2, 8.8, "#fdd835", "#fb8c00", "#c2185b"],
+  ["Phénolphtaléine", 8.2, 10.0, "#e3f2fd", "#f8bbd0", "#ec407a"],
+  ["Jaune d'alizarine", 10.1, 12.0, "#fdd835", "#fb8c00", "#d32f2f"]
 ];
 const colors = ["#1565c0", "#2e7d32", "#c62828"];
 const VMAX = 25;
-let d, V, data, curve, lines, perp = false, drag = null;
+let d, V, data, curve, lines, perp = false, drag = null, choix = null, dernierV = 0;
 
 const X = v => 35 + 30 * v, Y = p => 440 - 30 * p;   // même échelle en pixels
 const fr = (x, n) => x.toFixed(n).replace(".", ",");
@@ -104,6 +108,13 @@ function state(v) {
   return { pH: lo, n: [h * Vt, 1e-14 / h * Vt, Na * Vt, A * Vt, (C - A) * Vt] };
 }
 
+function restart() {
+  V = 0;
+  dernierV = 0;
+  data = [[0, state(0).pH]];
+  draw();
+}
+
 function newProblem() {
   d = {
     acid: acids[Math.floor(Math.random() * acids.length)],
@@ -113,7 +124,6 @@ function newProblem() {
   };
   d.ca = d.cb * d.VE / d.Va;
   d.pHE = state(d.VE).pH;
-  // courbe complète, dense en volume et en pH
   curve = [];
   for (let p = -0.5; p <= 13.6; p += 0.005) {
     const H = 10 ** -p, OH = 10 ** (p - 14);
@@ -121,8 +131,6 @@ function newProblem() {
     const v = d.Va * (d.ca * alpha + OH - H) / (d.cb - OH + H);
     if (v >= 0 && v <= VMAX) curve.push([v, p]);
   }
-  V = 0;
-  data = [[0, state(0).pH]];
   lines = [
     { x: X(4),  y: Y(11), a: -0.3 },
     { x: X(20), y: Y(4),  a: -0.3 },
@@ -130,12 +138,12 @@ function newProblem() {
   ];
   $("enonce").textContent =
     `On titre ${d.Va} mL d'acide ${d.acid.nom} par de la soude à ${fr(d.cb, 1)} mol/L.`;
-  ["ve", "phe", "ca"].forEach(i => $(i).value = "");
-  $("ind").value = "";
+  ["ve", "phe", "ca", "ind"].forEach(i => $(i).value = "");
   ["msg1", "msg2", "msg3", "sol"].forEach(i => $(i).textContent = "");
   $("indZone").hidden = true;
   perp = false;
-  draw();
+  choix = null;
+  restart();
 }
 
 function pour(step) {
@@ -180,7 +188,8 @@ function draw() {
   if (perp) drawPerp();
   $("vol").textContent =
     `Volume versé : ${fr(V, 1)} mL — pH = ${fr(data[data.length - 1][1], 2)}`;
-  drawHisto();
+  // inutile de redessiner pendant le déplacement d'une droite
+  if (!drag) { drawHisto(); drawMontage(); }
 }
 
 function drawPerp() {
@@ -215,6 +224,55 @@ function drawHisto() {
     text(x + 24, 450, 11, names[i]);
   });
   el(histo, "line", { x1: 6, x2: 314, y1: 430, y2: 430, stroke: "#222" });
+}
+
+function drawMontage() {
+  montage.innerHTML = "";
+  const add = (tag, attrs, txt) => el(montage, tag, attrs, txt);
+  const pH = data[data.length - 1][1];
+
+  // burette : 0 en haut, 25 mL en bas
+  const niveau = 40 + 9 * V;
+  add("rect", { x: 63, y: niveau, width: 20, height: 265 - niveau, fill: "#90caf9" });
+  add("rect", { x: 63, y: 20, width: 20, height: 245, fill: "none", stroke: "#444", "stroke-width": 1.5 });
+  for (let v = 0; v <= VMAX; v++) {
+    const y = 40 + 9 * v;
+    add("line", { x1: 63, x2: v % 5 ? 69 : 74, y1: y, y2: y, stroke: "#444" });
+    if (v % 5 === 0) add("text", { x: 58, y: y + 4, "text-anchor": "end", "font-size": 11 }, v);
+  }
+  add("rect", { x: 70, y: 265, width: 6, height: 35, fill: "#90caf9", stroke: "#444" });
+  add("rect", { x: 60, y: 274, width: 26, height: 7, fill: "#555" });
+  add("text", { x: 90, y: 32, "font-size": 11 }, "Soude");
+
+  // bécher
+  const h = (d.Va + V) * 1.35, surface = 448 - h;
+  let couleur = "#e3f2fd";
+  if (choix !== null) {
+    const [, bas, haut, acide, virage, base] = indicators[choix];
+    couleur = pH < bas ? acide : pH > haut ? base : virage;
+  }
+  add("rect", { x: 22, y: surface, width: 116, height: h, fill: couleur, "fill-opacity": 0.75 });
+  add("path", { d: "M18,325 L22,330 V448 H138 V330 L142,325", fill: "none",
+    stroke: "#444", "stroke-width": 2 });
+  add("ellipse", { cx: 73, cy: 444, rx: 16, ry: 3, fill: "#666" });
+
+  // sonde et pH-mètre
+  add("rect", { x: 116, y: 318, width: 8, height: 124, rx: 4, fill: "#cfd8dc", stroke: "#444" });
+  add("rect", { x: 100, y: 290, width: 68, height: 28, rx: 4, fill: "#263238" });
+  add("text", { x: 134, y: 309, "text-anchor": "middle", "font-size": 13, fill: "#8f8" },
+    "pH " + fr(pH, 2));
+
+  // gouttes, seulement quand on vient de verser
+  if (V > dernierV) {
+    for (let i = 0; i < 3; i++) {
+      const goutte = add("circle", { cx: 73, cy: 303, r: 3.5, fill: "#42a5f5" });
+      goutte.animate(
+        [{ transform: "translateY(0)" }, { transform: `translateY(${surface - 303}px)` }],
+        { duration: 350, delay: i * 130, fill: "both", easing: "ease-in" }
+      ).onfinish = () => goutte.remove();
+    }
+  }
+  dernierV = V;
 }
 
 function start(e, i, mode) { e.preventDefault(); drag = { i, mode }; }
@@ -294,11 +352,13 @@ indicators.forEach(([n, low, high], i) =>
 
 $("bInd").onclick = () => {
   if ($("ind").value === "") return;
-  const ok = suits(indicators[$("ind").value]);
+  choix = Number($("ind").value);
+  const ok = suits(indicators[choix]);
   $("msg3").style.color = ok ? "#2e7d32" : "#c62828";
   $("msg3").textContent = ok
     ? "Bon choix : la zone de virage contient le pH à l'équivalence."
     : "À revoir : comparez la zone de virage au pH à l'équivalence.";
+  drawMontage();
 };
 $("bSol").onclick = () => {
   const names = indicators.filter(suits).map(i => i[0]).join(", ");
@@ -311,6 +371,7 @@ $("b02").onclick = () => pour(0.2);
 $("bPerp").onclick = () => { perp = !perp; draw(); };
 $("bCheck").onclick = check;
 $("bAns").onclick = answer;
+$("bReplay").onclick = restart;
 $("bNew").onclick = newProblem;
 $("showH").onchange = e => histo.style.display = e.target.checked ? "block" : "none";
 newProblem();
